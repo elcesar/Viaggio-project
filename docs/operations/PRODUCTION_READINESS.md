@@ -1,6 +1,6 @@
 # Preparación para producción
 
-Actualizado: 2026-11-24. Este documento registra evidencia técnica de la rama de migración. No es una autorización automática para tratar datos reales, custodiar fondos ni publicar una aplicación productiva.
+Actualizado: 2026-12-20. Este documento registra evidencia técnica de la migración. No es una autorización automática para tratar datos reales, custodiar fondos ni publicar una aplicación productiva. La arquitectura canónica y decisiones pendientes están en [`../architecture/VIAGGIO_TARGET_ARCHITECTURE.md`](../architecture/VIAGGIO_TARGET_ARCHITECTURE.md).
 
 ## Veredicto actual
 
@@ -16,7 +16,7 @@ Actualizado: 2026-11-24. Este documento registra evidencia técnica de la rama d
 
 - `demo/` se preserva como referencia y rollback; no es un sistema productivo.
 - `apps/web/` contiene React/Vite, rutas, layout responsive, mocks separados, esquemas Zod y pruebas para Home, organización, familias y finanzas.
-- Las ramas encadenadas `feature/react-foundation`, `feature/trip-family-migration` y `feature/finance-ledger-foundation` permanecen abiertas para revisión humana antes de fusionarse.
+- Las ramas/PR de migración y documentación deben verificarse en GitHub antes de cada decisión de release; tener CI verde no equivale a merge, despliegue o aprobación de datos reales.
 - El CI actual ejecuta lint, pruebas unitarias y de componentes, build, Playwright y build de contenedor. También incorpora análisis de secretos y auditoría de dependencias de producción.
 - Los montos y registros de familias actuales son datos ficticios. Los repositorios de frontend no llaman una API real.
 
