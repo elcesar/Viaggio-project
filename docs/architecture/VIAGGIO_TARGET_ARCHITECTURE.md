@@ -1,6 +1,6 @@
 # Arquitectura objetivo de Viaggio
 
-Estado: propuesta de arquitectura para revisión de César. Actualizada el 17 de diciembre de 2026. La arquitectura descrita aquí no está desplegada; los recursos AWS son futuros.
+Estado: propuesta de arquitectura para revisión de César. Actualizada el 20 de diciembre de 2026. La arquitectura descrita aquí no está desplegada; Jenkins y los recursos AWS son objetivos futuros.
 
 ## 1. Hallazgo del estado actual
 
@@ -39,6 +39,20 @@ Navegadores
 
 El sitio público puede seguir siendo HTML durante la migración y más adelante convertirse a React sin acoplarlo al portal privado. Se recomienda subdominio y bundle separados para reducir el riesgo de exponer vistas privadas por error; autenticación compartida se define mediante Cognito y dominio de cookies/token apropiado, no con credenciales hardcodeadas.
 
+### Ambientes y límites de confianza
+
+```text
+Internet -> CloudFront/WAF -> buckets web privados (sitio y app)
+                         -> API Gateway (JWT, cuotas, rutas partner)
+                              -> VPC Link / integración privada
+                                   -> servicio API privado
+                                        -> Aurora/RDS privada
+                                        -> bucket privado documentos
+                                        -> SQS/EventBridge -> worker privado
+```
+
+Público, privado, administración y portal partner son superficies con rutas y permisos diferentes. El bucket estático no es repositorio de documentos privados. Ninguna ruta de datos va directo del navegador al SQL. Para documentos, el backend autoriza primero cada operación y entrega URL prefirmada de corta duración.
+
 ## 4. Despliegue inicial pragmático
 
 Arquitectura de aplicación: **monolito modular**, una base PostgreSQL gestionada y un worker separado. No microservicios por dominio.
@@ -46,6 +60,8 @@ Arquitectura de aplicación: **monolito modular**, una base PostgreSQL gestionad
 Para el primer staging, preferir servicio administrado de contenedores (por ejemplo, ECS/Fargate) si cubre capacidad y operación del equipo. EKS agrega planos de control, actualizaciones, red, seguridad y guardias; usarlo solo cuando exista necesidad demostrable, equipo y presupuesto. Si la decisión contractual ya exige Kubernetes, documentar el costo total y operación antes de crear cluster.
 
 Frontend: S3 privado + CloudFront OAC, no Nginx ni EKS en producción. API: API Gateway como entrada pública; integración privada a servicio interno. Workers y migraciones son workloads separados. PostgreSQL no se expone a Internet.
+
+Fases: `dev local` -> `AWS dev` -> `staging` -> `piloto controlado` -> `producción`. Cuenta/proyecto, datos, dominio, roles IAM, secretos, llaves y alarmas deben separarse por ambiente. Las ramas/PR no reciben acceso a producción. La aprobación para producción debe ser manual y quedar asociada al commit y artefacto promovidos.
 
 ## 5. Dominio multiinstitución
 
@@ -111,9 +127,26 @@ Si se aprueba Kubernetes: namespaces por ambiente (no por colegio), NetworkPolic
 
 ## 10. Ambientes y CI/CD
 
-GitHub PR: lint, unit/component, Playwright, build, contract tests, audit, secret scan, SAST/SBOM e image scan. Evitar `pull_request_target` para ejecutar código no confiable con secretos. Proteger `main`: PR obligatorio, revisión César, checks y releases etiquetados.
+### Jenkins como CI/CD
 
-AWS: cuentas/roles separados para dev/staging/prod si el tamaño lo permite; federation GitHub OIDC con permisos mínimos y aprobación de environment para staging/prod. Terraform plan como artefacto revisable; apply solo manual autorizado. Secretos en Secrets Manager/SSM, nunca `VITE_*`. Migración expand/contract y backup antes de cambio incompatible.
+Jenkins se propone como motor de pipeline, no como lugar para alojar Viaggio. `Jenkinsfile` versionado en Git describe stages y reglas; Jenkins debe notificar estado/checks a GitHub para que César revise código y evidencia en el PR.
+
+| Stage Jenkins | En PR | En merge a rama protegida | Gate |
+| --- | --- | --- | --- |
+| Checkout/validación | Sí | Sí | Checkout commit exacto; no ejecutar jobs confiables con credenciales en PR externo. |
+| Lint y pruebas JSX | Sí | Sí | pnpm con lockfile congelado, unitarias/componentes y Playwright desktop/móvil. |
+| Seguridad de código/dependencias | Sí | Sí | Secret scan, audit, SAST/SBOM según herramientas aprobadas; fallos altos bloquean. |
+| Build reproducible | Sí | Sí | Web build; API/worker solo cuando esos artefactos existan. Guardar hash del artefacto. |
+| Imagen de contenedor | API/worker cuando existan | Sí | Build y escaneo; firmar/publicar por digest en ECR desde job de confianza. El frontend no exige imagen productiva. |
+| Terraform plan | No para código no confiable; solo rama segura autorizada | Sí, por PR infra | Plan adjunto al PR; `apply` separado, con environment approval y presupuesto. |
+| Staging deploy | No | Bajo demanda/automático con gate | Solo cuenta staging, pruebas smoke/E2E y rollback comprobable. |
+| Promoción producción | No | No automática | Aprobación manual de César/operaciones; promover el mismo digest/artefacto probado en staging, nunca recompilarlo. |
+
+Jenkins controller queda en red administrativa privada con SSO/MFA, RBAC mínimo, parcheo, backups protegidos y plugins mínimos/versionados. Ejecutores efímeros y aislados; separar pool de PR no confiables de pipelines de release. No permitir Docker socket abierto a workloads arbitrarios. Limitar credenciales al job/folder y exponerlas solo durante el stage requerido; nunca imprimirlas ni almacenarlas en logs/artifacts. Jenkins puede guardar IDs/secretos operativos, pero para AWS preferir credenciales temporales mediante rol/federación cuando la integración permita validarlo; no guardar access keys duraderas en Jenkins. Credenciales de Jenkins no se copian al repositorio.
+
+El pipeline existente de GitHub Actions no es Jenkins y solo cubre CI actual. La migración se hace en un PR independiente: primero ejecutar ambos en paralelo, comparar los resultados, después cambiar required checks y recién entonces retirar Actions. No desactivar el único CI verde antes de verificar Jenkins.
+
+AWS: cuentas/roles separados para dev/staging/prod si el tamaño lo permite; federación de identidad hacia roles IAM temporales desde agentes Jenkins aprobados (OIDC/web identity cuando esté configurado y probado, o rol de instancia/task para agentes dentro de AWS). Reglas de trust limitadas al job/environment/repositorio/branch esperados. Terraform plan como artefacto revisable; apply solo manual autorizado. Secretos de runtime en Secrets Manager/SSM, nunca `VITE_*`; no exportar secretos a artefactos. Migración expand/contract y backup antes de cambio incompatible.
 
 Release: preview no sensible -> dev -> staging con datos sintéticos -> piloto restringido -> producción manual. Feature flags para activación progresiva; rollback de aplicación independiente de restauración de datos.
 
@@ -149,3 +182,10 @@ Controles: Cognito OAuth/PKCE para usuarios, MFA en roles sensibles, verificaci�
 - Se acepta explícitamente que documentación de arquitectura no equivale a infraestructura creada.
 - Ningún PR posterior integra datos reales hasta superar autenticación/autorización/RLS y pruebas de aislamiento.
 - Infraestructura AWS solo se provisiona después de aprobar cuenta, región, dominio, presupuesto y responsables.
+
+## Fuentes técnicas
+
+- Jenkins Pipeline-as-code: [Jenkins Pipeline](https://www.jenkins.io/doc/book/pipeline/).
+- Controles de credenciales y limitar su alcance: [Jenkins Credentials Security](https://www.jenkins.io/doc/book/security/credentials/) y [Using a Jenkinsfile](https://www.jenkins.io/doc/book/pipeline/jenkinsfile/).
+- Acceso de CloudFront a S3 privado: [AWS CloudFront OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html).
+- Credenciales AWS temporales/federadas: [AWS temporary credentials](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp.html).
